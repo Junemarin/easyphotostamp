@@ -183,6 +183,31 @@
       color: #4c1d95;
     }
 
+    .scope-tabs {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+
+    .scope-btn {
+      padding: 8px 10px;
+      border-radius: 10px;
+      border: 1.5px solid #cbd5e1;
+      background: #f8fafc;
+      color: #475569;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .scope-btn.active {
+      background: #dbeafe;
+      border-color: #2563eb;
+      color: #1d4ed8;
+    }
+
     /* Big Dark Color-Coded Status Buttons (>= 50px) */
     .color-btn-grid {
       display: grid;
@@ -778,9 +803,13 @@
 
         <div class="card">
           <h2 class="card-title">
-            <span>2. เลือกรายการงานย่อย (ดึงจากฐานข้อมูล) <span style="color:#dc2626;">*</span></span>
+            <span id="progressTaskCardTitle">2. เลือกรายการงานย่อยของฉัน <span style="color:#dc2626;">*</span></span>
             <span id="openTaskCountBadge" class="badge-count">0 งาน</span>
           </h2>
+          <div id="progressScopeTabs" class="scope-tabs hidden">
+            <button type="button" class="scope-btn active" data-scope="MINE" onclick="setTaskScope('MINE')">👤 งานของฉัน (<span id="scopeMineCount">0</span>)</button>
+            <button type="button" class="scope-btn" data-scope="ALL" onclick="setTaskScope('ALL')">🌐 งานทั้งหมด (<span id="scopeAllCount">0</span>)</button>
+          </div>
           <input id="taskSearch" type="search" class="input"
             placeholder="🔍 ค้นหารหัสงาน (เช่น J01), ชื่องาน, สถานที่..." oninput="renderTaskList('PROGRESS')">
           <div id="selectedTaskBar" class="job-selected-bar hidden">
@@ -851,6 +880,10 @@
           <h2 class="card-title">
             <span>ผูกกับใบงาน (เว้นว่าง = เบิกทั่วไป / เติมน้ำมัน)</span>
           </h2>
+          <div id="financeScopeTabs" class="scope-tabs hidden">
+            <button type="button" class="scope-btn active" data-scope="MINE" onclick="setTaskScope('MINE')">👤 งานของฉัน (<span id="finScopeMineCount">0</span>)</button>
+            <button type="button" class="scope-btn" data-scope="ALL" onclick="setTaskScope('ALL')">🌐 งานทั้งหมด (<span id="finScopeAllCount">0</span>)</button>
+          </div>
           <input id="finTaskSearch" type="search" class="input" placeholder="🔍 ค้นหางานที่จะเบิกอะไหล่ (ไม่บังคับ)..."
             oninput="renderTaskList('FINANCE')">
           <div id="finSelectedTaskBar" class="job-selected-bar hidden">
@@ -994,9 +1027,10 @@
       demoMode: false,
       idToken: "",
       orgName: "งานอาคารสถานที่ SBAC",
-      staff: { staffName: "ผู้ทดสอบระบบ", role: "SUPERVISOR", lineUserId: "DEMO" },
+      staff: { staffName: "ผู้ทดสอบระบบ", role: "SUPERVISOR", lineUserId: "DEMO", isLinked: true },
       mainTasks: [],
       openTasks: [],
+      taskScope: "MINE",
       presetLocations: [],
       staffList: [],
       teams: [],
@@ -1152,6 +1186,19 @@
       const roleLabel = STATE.staff.role === "ADMIN" ? "Admin" : (STATE.staff.role === "SUPERVISOR" ? "หัวหน้างาน" : "ช่าง");
       document.getElementById("staffLabel").textContent = `👤 ${STATE.staff.staffName} (${roleLabel})`;
 
+      // ตั้งค่าตัวกรองงานตามสิทธิ์: ช่างเห็นเฉพาะงานของตัวเอง / หัวหน้างานสลับ "งานของฉัน" กับ "งานทั้งหมด" ได้
+      const sup = isSupOrAdmin();
+      const mineCnt = STATE.openTasks.filter(t => isTaskAssignedToMe(t)).length;
+      const allCnt = STATE.openTasks.length;
+      document.getElementById("progressScopeTabs").classList.toggle("hidden", !sup);
+      document.getElementById("financeScopeTabs").classList.toggle("hidden", !sup);
+      document.getElementById("scopeMineCount").textContent = mineCnt;
+      document.getElementById("scopeAllCount").textContent = allCnt;
+      document.getElementById("finScopeMineCount").textContent = mineCnt;
+      document.getElementById("finScopeAllCount").textContent = allCnt;
+      STATE.taskScope = sup ? (mineCnt > 0 ? "MINE" : "ALL") : "MINE";
+      syncTaskScopeButtons();
+
       // เติม dropdown งานหลัก (MainTasks) จากฐานข้อมูลจริง + ตัวเลือกเพิ่มงานหลักใหม่
       const mtSel = document.getElementById("njMainTask");
       mtSel.innerHTML =
@@ -1159,7 +1206,13 @@
         `<option value="__NEW__">➕ ไม่มีในรายการ (พิมพ์ชื่องานหลักใหม่...)</option>`;
       document.getElementById("njJobCode").value = boot.suggestedJobCode || "J01";
 
-      renderStatusButtons();
+      // รองรับเปิดตรงเข้าแท็บจากปุ่ม Rich Menu (?tab=PROGRESS / ATTENDANCE / FINANCE / NEW_JOB)
+      const requestedTab = resolveRequestedTab();
+      if (requestedTab) {
+        switchMode(requestedTab);
+      } else {
+        renderStatusButtons();
+      }
       renderTaskList("PROGRESS");
       renderTaskList("FINANCE");
       renderNewJobHelpers();
@@ -1169,6 +1222,40 @@
       document.getElementById("screenLoading").classList.add("hidden");
       document.getElementById("screenForm").classList.remove("hidden");
       document.getElementById("footerBar").classList.remove("hidden");
+    }
+
+    function resolveRequestedTab() {
+      const valid = ["PROGRESS", "NEW_JOB", "ATTENDANCE", "FINANCE"];
+      const usp = new URLSearchParams(window.location.search);
+      let tab = String(usp.get("tab") || "").trim().toUpperCase();
+      if (!tab) {
+        const ls = String(usp.get("liff.state") || "").trim();
+        if (ls) {
+          const sp = new URLSearchParams(ls.replace(/^\?/, ""));
+          tab = String(sp.get("tab") || "").trim().toUpperCase();
+        }
+      }
+      return valid.includes(tab) ? tab : "";
+    }
+
+    function setTaskScope(scope) {
+      if (!isSupOrAdmin()) return;
+      STATE.taskScope = scope === "ALL" ? "ALL" : "MINE";
+      syncTaskScopeButtons();
+      renderTaskList("PROGRESS");
+      renderTaskList("FINANCE");
+    }
+
+    function syncTaskScopeButtons() {
+      document.querySelectorAll(".scope-btn").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.scope === STATE.taskScope);
+      });
+      const titleEl = document.getElementById("progressTaskCardTitle");
+      if (titleEl) {
+        titleEl.innerHTML = (STATE.taskScope === "ALL" && isSupOrAdmin())
+          ? '2. เลือกรายการงานย่อย (ทั้งหมด) <span style="color:#dc2626;">*</span>'
+          : '2. เลือกรายการงานย่อยของฉัน <span style="color:#dc2626;">*</span>';
+      }
     }
 
     // ========================================================================
@@ -1290,9 +1377,13 @@
     }
 
     function isTaskAssignedToMe(t) {
-      if (!t || !t.assignee || !STATE.staff) return false;
-      const names = String(t.assignee).split(/[,，、\n]+/).map(x => x.trim().toLowerCase());
-      return names.includes(String(STATE.staff.staffName || "").trim().toLowerCase());
+      if (!t) return false;
+      if (typeof t.is_mine === "boolean") return t.is_mine;
+      if (!t.assignee || !STATE.staff) return false;
+      const me = String(STATE.staff.staffName || "").trim().toLowerCase();
+      if (!me) return false;
+      const names = String(t.assignee).split(/[,，、\n]+/).map(x => x.replace(/^[⭐★\s]+/, "").trim().toLowerCase());
+      return names.includes(me);
     }
 
     function renderTaskList(targetMode) {
@@ -1300,15 +1391,25 @@
       const searchEl = document.getElementById(isFin ? "finTaskSearch" : "taskSearch");
       const wrapEl = document.getElementById(isFin ? "finTaskListWrap" : "taskListWrap");
       const q = ((searchEl && searchEl.value) || "").trim().toLowerCase();
+      const onlyMine = !isSupOrAdmin() || STATE.taskScope === "MINE";
 
       const filtered = STATE.openTasks
+        .filter(t => (!onlyMine || isTaskAssignedToMe(t)))
         .filter(t => !q || `${t.job_code} ${t.description} ${t.main_task_title} ${t.location} ${t.assignee}`.toLowerCase().includes(q))
         .sort((a, b) => (isTaskAssignedToMe(b) ? 1 : 0) - (isTaskAssignedToMe(a) ? 1 : 0));
 
       if (!isFin) document.getElementById("openTaskCountBadge").textContent = filtered.length + " งาน";
 
       if (!filtered.length) {
-        wrapEl.innerHTML = `<div style="padding:14px;text-align:center;font-size:13px;color:#64748b;">ไม่พบรายการงานที่เปิดอยู่</div>`;
+        let emptyMsg = "ไม่พบรายการงานที่เปิดอยู่";
+        if (STATE.staff && STATE.staff.isLinked === false) {
+          emptyMsg = "⚠️ บัญชี LINE นี้ยังไม่ได้ผูกในระบบ — กรุณาพิมพ์ /myid ในแชท LINE ส่งให้ Admin เพิ่มชื่อในหน้าทีมงานครับ";
+        } else if (onlyMine && !q) {
+          emptyMsg = isSupOrAdmin()
+            ? "🎉 คุณไม่มีงานค้างส่วนตัวในขณะนี้ — แตะปุ่ม \"🌐 งานทั้งหมด\" ด้านบนเพื่อดูงานของทีมได้ครับ"
+            : "🎉 คุณไม่มีงานค้างที่ได้รับมอบหมายในขณะนี้ครับ";
+        }
+        wrapEl.innerHTML = `<div style="padding:14px;text-align:center;font-size:13px;color:#64748b;line-height:1.5;">${emptyMsg}</div>`;
         return;
       }
 
@@ -1547,9 +1648,14 @@
       `).join("");
     }
 
+    function isPhotoOptionalNow() {
+      return STATE.mode === "ATTENDANCE" && ["ลาป่วย", "ลากิจ", "อื่นๆ"].includes(STATE.selectedStatus);
+    }
+
     function updateSendButtonState() {
       const btn = document.getElementById("btnSend");
-      let valid = STATE.photos.length > 0 && !STATE.uploading;
+      const photoOptional = isPhotoOptionalNow();
+      let valid = (STATE.photos.length > 0 || photoOptional) && !STATE.uploading;
       if (STATE.mode === "PROGRESS") {
         valid = valid && Boolean(STATE.selectedStatus) && Boolean(STATE.selectedTask);
       } else if (STATE.mode === "NEW_JOB") {
@@ -1565,11 +1671,11 @@
       if (STATE.demoMode) {
         btn.textContent = STATE.photos.length > 0
           ? `🧪 ทดสอบส่ง (${STATE.photos.length} รูป — Preview Mode)`
-          : "📷 เลือกรูปเพื่อดูตัวอย่างลายน้ำก่อน";
+          : (photoOptional ? `🧪 ทดสอบส่ง "${STATE.selectedStatus}" (ไม่แนบภาพ)` : "📷 เลือกรูปเพื่อดูตัวอย่างลายน้ำก่อน");
       } else {
         btn.textContent = STATE.photos.length > 0
           ? `📤 ส่งภาพและบันทึกเข้าระบบ (${STATE.photos.length} รูป)`
-          : "📤 เลือกข้อมูลและถ่ายรูปก่อนส่ง";
+          : (photoOptional ? `📤 บันทึก "${STATE.selectedStatus}" (ไม่แนบภาพ)` : "📤 เลือกข้อมูลและถ่ายรูปก่อนส่ง");
       }
     }
 
